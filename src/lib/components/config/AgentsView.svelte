@@ -6,13 +6,16 @@
     AGENT_TINT,
     AGENT_TITLE,
     API_TITLE,
+    agentSupportsBuiltinAuth,
     agentWritesPerModelEffort,
     findModel,
+    isAuthProviderPicked,
     isPicked,
     modelRef,
     pickedChoices,
     providerExportMode,
     resolvedHint,
+    setAuthProviderPicked,
     setPicked,
     summaryPills,
   } from "$lib/config/document";
@@ -47,8 +50,14 @@
   let effortValue = $derived(effortChoices.includes(settings.effort) ? settings.effort : "");
   let applied = $derived(store.appliedLabel(store.selectedAgent));
   let noThinking = $derived(!perModelEffort && selectedModel?.efforts?.length === 0);
+  let builtinProviders = $derived(
+    store.document.providers.filter((provider) => provider.enabled && provider.authOnly),
+  );
+  let supportsBuiltin = $derived(agentSupportsBuiltinAuth(store.selectedAgent));
   let modelsEmpty = $derived(
-    store.document.providers.every((provider) => !provider.enabled || provider.models.length === 0),
+    store.document.providers.every(
+      (provider) => !provider.enabled || provider.authOnly || provider.models.length === 0,
+    ),
   );
 
   function setModel(value: string) {
@@ -77,6 +86,12 @@
   function togglePicked(ref: string, on: boolean) {
     store.updateSelectedSettings((next) => {
       setPicked(next, ref, on, catalog);
+    });
+  }
+
+  function toggleAuthProvider(providerId: string, on: boolean) {
+    store.updateSelectedSettings((next) => {
+      setAuthProviderPicked(next, providerId, on);
     });
   }
 
@@ -214,6 +229,44 @@
         </div>
       </ConfigCard>
 
+      {#if builtinProviders.length > 0}
+        <ConfigCard>
+          <SectionLabel title={t("cfg_builtin_auth_section")} accessory={t("cfg_builtin_auth_hint")} />
+          {#if !supportsBuiltin}
+            <p class="text-[11px] text-slate-400 leading-relaxed">
+              {t("cfg_builtin_auth_unsupported", { agent: AGENT_TITLE[store.selectedAgent] })}
+            </p>
+          {/if}
+          <div class="space-y-1">
+            {#each builtinProviders as provider (provider.id)}
+              {@const checked = supportsBuiltin && isAuthProviderPicked(settings, provider.id)}
+              <label
+                class="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-slate-50/80 dark:bg-slate-800/70 min-w-0 {supportsBuiltin
+                  ? 'cursor-pointer'
+                  : 'opacity-60 cursor-not-allowed'}"
+              >
+                <input
+                  type="checkbox"
+                  class="rounded border-slate-300 dark:border-slate-600 text-claude-600 focus:ring-claude-500 shrink-0"
+                  checked={checked}
+                  disabled={!supportsBuiltin}
+                  onchange={(e) => toggleAuthProvider(provider.id, e.currentTarget.checked)}
+                />
+                <span class="text-xs text-slate-800 dark:text-slate-100 min-w-0 flex-1 truncate">
+                  {provider.name || provider.id}
+                </span>
+                <MetaPill text={provider.id} />
+                <MetaPill text={provider.apiKey.trim() ? t("cfg_auth_only_key_set") : t("cfg_auth_only_key_missing")} />
+                {#if provider.baseURL.trim()}
+                  <MetaPill text={provider.baseURL.trim()} />
+                {/if}
+                <MetaPill text={t("cfg_builtin_auth_catalog_badge")} />
+              </label>
+            {/each}
+          </div>
+        </ConfigCard>
+      {/if}
+
       <ConfigCard>
         <SectionLabel title={t("cfg_models")} accessory={t("cfg_unchecked_means_all")} />
         {#if modelsEmpty}
@@ -221,7 +274,7 @@
         {:else}
           <div class="space-y-4">
             {#each store.document.providers as provider (provider.id)}
-              {#if provider.enabled && provider.models.length > 0}
+              {#if provider.enabled && !provider.authOnly && provider.models.length > 0}
                 {@const mode = providerExportMode(store.selectedAgent, provider)}
                 {@const enabled = mode !== "skip"}
                 <div class="space-y-2 {enabled ? '' : 'opacity-60'}">

@@ -337,6 +337,7 @@ export class ConfigStore {
       catalogURL: "",
       apiKey: "",
       enabled: true,
+      authOnly: false,
       models: [],
       compatBaseURL: "",
     });
@@ -363,6 +364,7 @@ export class ConfigStore {
     for (const kind of AGENT_KINDS) {
       const settings = settingsFor(next, kind);
       settings.pickedModelIDs = settings.pickedModelIDs.filter((ref) => !ref.startsWith(prefix));
+      settings.skippedAuthProviderIDs = settings.skippedAuthProviderIDs.filter((id) => id !== removed);
       if (settings.model.startsWith(prefix)) settings.model = "";
       if (settings.smallModel.startsWith(prefix)) settings.smallModel = "";
       for (const ref of Object.keys(settings.effortByModel)) {

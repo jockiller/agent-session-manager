@@ -118,9 +118,33 @@ export function agentWritesPerModelEffort(kind: AgentKind): boolean {
   return kind === "opencode";
 }
 
-export type ProviderExportMode = "native" | "compat" | "skip";
+export const BUILTIN_AUTH_AGENTS: AgentKind[] = ["opencode", "pi", "omp", "dsh"];
+
+export function agentSupportsBuiltinAuth(kind: AgentKind): boolean {
+  return BUILTIN_AUTH_AGENTS.includes(kind);
+}
+
+export type BuiltinProviderPreset = {
+  id: string;
+  name: string;
+  api: APIKind;
+};
+
+export const BUILTIN_PROVIDER_PRESETS: BuiltinProviderPreset[] = [
+  { id: "google", name: "Google", api: "google" },
+  { id: "openai", name: "OpenAI", api: "responses" },
+  { id: "anthropic", name: "Anthropic", api: "anthropic" },
+  { id: "deepseek", name: "DeepSeek", api: "completions" },
+  { id: "openrouter", name: "OpenRouter", api: "completions" },
+  { id: "xai", name: "xAI", api: "completions" },
+  { id: "mistral", name: "Mistral", api: "completions" },
+  { id: "groq", name: "Groq", api: "completions" },
+];
+
+export type ProviderExportMode = "native" | "compat" | "builtin" | "skip";
 
 export function providerExportMode(kind: AgentKind, provider: Provider): ProviderExportMode {
+  if (provider.authOnly) return agentSupportsBuiltinAuth(kind) ? "builtin" : "skip";
   if (agentSupportsAPI(kind, provider.api)) return "native";
   if (provider.api === "google" && provider.compatBaseURL?.trim()) return "compat";
   return "skip";
@@ -157,6 +181,7 @@ export function emptySettings(kind?: AgentKind): AgentSettings {
     effortByModel: {},
     smallModel: "",
     pickedModelIDs: [],
+    skippedAuthProviderIDs: [],
     instructionOn: kind ? agentSupportsProviders(kind) : true,
     mcpIDs: [],
     profile: "",
@@ -253,6 +278,7 @@ export function normalizeProvider(raw: unknown): Provider {
     catalogURL: asString(row.catalogURL),
     apiKey: asString(row.apiKey),
     enabled: typeof row.enabled === "boolean" ? row.enabled : true,
+    authOnly: typeof row.authOnly === "boolean" ? row.authOnly : false,
     models: Array.isArray(row.models) ? row.models.map(normalizeModel) : [],
     compatBaseURL: asString(row.compatBaseURL),
   };
@@ -287,6 +313,7 @@ export function normalizeSettings(raw: unknown, kind?: AgentKind): AgentSettings
     effortByModel: asStringMap(row.effortByModel),
     smallModel: asString(row.smallModel),
     pickedModelIDs: asStringArray(row.pickedModelIDs),
+    skippedAuthProviderIDs: asStringArray(row.skippedAuthProviderIDs),
     instructionOn: asBool(row.instructionOn, kind ? agentSupportsProviders(kind) : true),
     mcpIDs: asStringArray(row.mcpIDs),
     profile: asString(row.profile),
@@ -387,7 +414,7 @@ export function resolvedHint(kind: AgentKind, profile = ""): string {
     case "grok":
       return "~/.grok/config.toml";
     case "pi":
-      return "~/.pi/agent/models.json";
+      return "~/.pi/agent/models.json · ~/.pi/agent/auth.json";
     case "omp":
       return "~/.omp/agent/models.yml";
     case "antigravity":
@@ -411,8 +438,20 @@ export function modelRef(providerId: string, modelId: string): string {
 
 export function catalogRefs(document: AppDocument): string[] {
   return document.providers
-    .filter((provider) => provider.enabled)
+    .filter((provider) => provider.enabled && !provider.authOnly)
     .flatMap((provider) => provider.models.map((model) => modelRef(provider.id, model.id)));
+}
+
+export function isAuthProviderPicked(settings: AgentSettings, providerId: string): boolean {
+  return !settings.skippedAuthProviderIDs.includes(providerId);
+}
+
+export function setAuthProviderPicked(settings: AgentSettings, providerId: string, on: boolean): void {
+  if (on) {
+    settings.skippedAuthProviderIDs = settings.skippedAuthProviderIDs.filter((id) => id !== providerId);
+  } else if (!settings.skippedAuthProviderIDs.includes(providerId)) {
+    settings.skippedAuthProviderIDs = [...settings.skippedAuthProviderIDs, providerId];
+  }
 }
 
 export function isPicked(settings: AgentSettings, ref: string, _catalog: string[]): boolean {
@@ -448,7 +487,11 @@ export function pickedChoices(document: AppDocument, kind: AgentKind): ModelChoi
   const settings = settingsFor(document, kind);
   const catalog = catalogRefs(document);
   const supported = document.providers.filter(
-    (provider) => provider.enabled && provider.models.length > 0 && providerExportMode(kind, provider) !== "skip",
+    (provider) =>
+      provider.enabled &&
+      !provider.authOnly &&
+      provider.models.length > 0 &&
+      providerExportMode(kind, provider) !== "skip",
   );
   const multi = supported.length > 1;
   const choices: ModelChoice[] = [];
@@ -485,6 +528,7 @@ export function renameProviderRefs(document: AppDocument, oldId: string, newId: 
     settings.model = remap(settings.model);
     settings.smallModel = remap(settings.smallModel);
     settings.pickedModelIDs = settings.pickedModelIDs.map(remap);
+    settings.skippedAuthProviderIDs = settings.skippedAuthProviderIDs.map((id) => (id === oldId ? newId : id));
     const remapped: Record<string, string> = {};
     for (const [ref, effort] of Object.entries(settings.effortByModel)) {
       remapped[remap(ref)] = effort;

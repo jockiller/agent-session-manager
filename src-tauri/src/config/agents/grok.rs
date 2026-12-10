@@ -457,6 +457,7 @@ mod tests {
                 api_key: "sk-a".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
             Provider {
@@ -468,6 +469,7 @@ mod tests {
                 api_key: "sk-b".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m2", "M2")],
             },
         ];
@@ -499,6 +501,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![model],
         }];
         document.set_settings(
@@ -590,6 +593,7 @@ api_backend = "chat_completions"
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         apply_grok(&document, home);
@@ -619,6 +623,7 @@ api_backend = "chat_completions"
                 api_key: "sk-relay".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![model],
             }];
             document.set_settings(
@@ -703,6 +708,7 @@ enabled = true
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![model],
         }];
         document.library.mcp = vec![MCPServer {

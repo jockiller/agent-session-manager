@@ -2,7 +2,15 @@
   import { ChevronDown, ChevronRight, LoaderCircle, RefreshCw, Trash2, Unplug } from "@lucide/svelte";
   import { i18n, t } from "$lib/i18n";
   import { configStore as store } from "$lib/config/store.svelte";
-  import { AGENT_TITLE, API_SHORT, API_TITLE, agentsWithoutAPI, summaryPills } from "$lib/config/document";
+  import {
+    AGENT_TITLE,
+    API_SHORT,
+    API_TITLE,
+    BUILTIN_PROVIDER_PRESETS,
+    agentsWithoutAPI,
+    summaryPills,
+    type BuiltinProviderPreset,
+  } from "$lib/config/document";
   import { API_KINDS, EFFORT_LEVELS, INPUT_KINDS, MODEL_KINDS, type APIKind, type ModelCost, type ModelEntry, type ModelKind } from "$lib/config/types";
   import ConfigCard from "./ConfigCard.svelte";
   import FieldLabel from "./FieldLabel.svelte";
@@ -41,6 +49,39 @@
     store.updateSelectedProvider((provider) => {
       provider[key] = value;
       if (key === "baseURL") provider.compatBaseURL = "";
+    });
+  }
+
+  function setAuthOnlyMode(authOnly: boolean) {
+    store.updateSelectedProvider((provider) => {
+      provider.authOnly = authOnly;
+      if (authOnly) provider.compatBaseURL = "";
+    });
+  }
+
+  function isPresetTaken(id: string): boolean {
+    return store.document.providers.some(
+      (item) => item.id !== store.selectedProviderID && item.id === id,
+    );
+  }
+
+  function applyBuiltinPreset(preset: BuiltinProviderPreset) {
+    if (isPresetTaken(preset.id)) {
+      store.errorMessage = t("cfg_err_id_taken", { id: preset.id });
+      return;
+    }
+    store.errorMessage = "";
+    store.updateSelectedProvider((provider) => {
+      provider.id = preset.id;
+      const trimmedName = provider.name.trim();
+      const isDefaultOrPresetName =
+        !trimmedName ||
+        trimmedName === t("cfg_new_provider") ||
+        BUILTIN_PROVIDER_PRESETS.some((item) => item.name === trimmedName);
+      if (isDefaultOrPresetName) {
+        provider.name = preset.name;
+      }
+      provider.api = preset.api;
     });
   }
 
@@ -222,8 +263,15 @@
               {/if}
             </span>
             <span class="mt-0.5 flex items-center gap-1.5 min-w-0">
-              <MetaPill text={API_SHORT[draft.api]} />
-              <span class="text-[10px] text-slate-400">{t("cfg_n_models", { n: draft.models.length })}</span>
+              {#if draft.authOnly}
+                <MetaPill text={t("cfg_auth_only_pill")} />
+                <span class="text-[10px] {draft.apiKey.trim() ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}">
+                  {draft.apiKey.trim() ? t("cfg_auth_only_key_set") : t("cfg_auth_only_key_missing")}
+                </span>
+              {:else}
+                <MetaPill text={API_SHORT[draft.api]} />
+                <span class="text-[10px] text-slate-400">{t("cfg_n_models", { n: draft.models.length })}</span>
+              {/if}
               {#if draft.id !== provider.id}
                 <span class="text-[10px] text-orange-500 truncate">{t("cfg_id_arrow", { id: draft.id })}</span>
               {/if}
@@ -285,76 +333,155 @@
               {t("cfg_provider_disabled")}
             </p>
           {/if}
-          <div class="grid grid-cols-2 gap-x-3 gap-y-2.5">
-            <FieldLabel title={t("cfg_id")}>
-              <input class={fieldClass} placeholder={t("cfg_id_placeholder")} value={provider.id} oninput={(e) => setProviderField("id", e.currentTarget.value)} />
-            </FieldLabel>
-            <FieldLabel title={t("cfg_display_name")}>
-              <input class={fieldClass} placeholder={t("cfg_name_placeholder")} value={provider.name} oninput={(e) => setProviderField("name", e.currentTarget.value)} />
-            </FieldLabel>
-            <FieldLabel title={t("cfg_base_url")}>
-              <input class={fieldClass} placeholder={t("cfg_base_url_placeholder")} value={provider.baseURL} oninput={(e) => setProviderField("baseURL", e.currentTarget.value)} />
-            </FieldLabel>
-            <FieldLabel title={t("cfg_protocol")} class="max-w-[220px]">
-              <select
-                class={selectClass}
-                value={provider.api}
-                onchange={(e) =>
-                  store.updateSelectedProvider((next) => {
-                    next.api = e.currentTarget.value as APIKind;
-                    next.compatBaseURL = "";
-                  })}
-              >
-                {#each API_KINDS as kind}
-                  <option value={kind}>{API_TITLE[kind]}</option>
-                {/each}
-              </select>
-            </FieldLabel>
-            <FieldLabel title={t("cfg_catalog_url")}>
-              <input
-                class={fieldClass}
-                placeholder={t("cfg_catalog_url_placeholder")}
-                value={provider.catalogURL}
-                oninput={(e) => setProviderField("catalogURL", e.currentTarget.value)}
-              />
-            </FieldLabel>
-            <FieldLabel title={t("cfg_api_key")}>
-              <input
-                class={fieldClass}
-                type="password"
-                placeholder={t("cfg_api_key_placeholder")}
-                value={provider.apiKey}
-                oninput={(e) => setProviderField("apiKey", e.currentTarget.value)}
-              />
-            </FieldLabel>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              class={!provider.authOnly ? chipOn : chipIdle}
+              onclick={() => setAuthOnlyMode(false)}
+            >
+              {t("cfg_mode_custom")}
+            </button>
+            <button
+              type="button"
+              class={provider.authOnly ? chipOn : chipIdle}
+              onclick={() => setAuthOnlyMode(true)}
+            >
+              {t("cfg_mode_builtin")}
+            </button>
           </div>
-          <p class="text-[11px] text-slate-400 leading-relaxed">{t("cfg_catalog_hint")}</p>
-          <p class="text-[11px] text-slate-400 leading-relaxed">{t("cfg_base_url_hint")}</p>
-          {#if provider.api === "google"}
-            <p class="text-[11px] text-slate-400 leading-relaxed">
-              {t("cfg_google_protocol_hint", {
-                agents: agentsWithoutAPI("google")
-                  .map((kind) => AGENT_TITLE[kind])
-                  .join(i18n.locale.startsWith("zh") ? "、" : ", "),
-              })}
-            </p>
-            <div class="flex items-center gap-2 flex-wrap">
-              <button type="button" class={btnBorder} disabled={checking} onclick={() => checkCompat()}>
-                {#if checking}
-                  <LoaderCircle class="h-3 w-3 animate-spin" />
-                {/if}
-                {t("cfg_check_compat")}
-              </button>
-              {#if provider.compatBaseURL?.trim()}
-                <span class="text-[11px] text-slate-500 min-w-0 truncate">{t("cfg_compat_status", { url: provider.compatBaseURL })}</span>
-                <button type="button" class={btnGhost} onclick={() => clearCompat()}>{t("cfg_compat_clear")}</button>
-              {:else}
-                <span class="text-[11px] text-slate-400">{t("cfg_compat_undetected")}</span>
+          {#if provider.authOnly}
+            <FieldLabel title={t("cfg_builtin_presets")}>
+              <div class="flex flex-wrap gap-1.5">
+                {#each BUILTIN_PROVIDER_PRESETS as preset}
+                  {@const taken = isPresetTaken(preset.id)}
+                  <button
+                    type="button"
+                    class="{provider.id === preset.id ? chipOn : chipIdle} disabled:opacity-45 disabled:cursor-not-allowed"
+                    disabled={taken}
+                    title={taken ? t("cfg_err_id_taken", { id: preset.id }) : undefined}
+                    onclick={() => applyBuiltinPreset(preset)}
+                  >
+                    {preset.name} ({preset.id})
+                  </button>
+                {/each}
+              </div>
+            </FieldLabel>
+            <div class="grid grid-cols-2 gap-x-3 gap-y-2.5">
+              <FieldLabel title={t("cfg_id")}>
+                <input class={fieldClass} placeholder={t("cfg_builtin_id_placeholder")} value={provider.id} oninput={(e) => setProviderField("id", e.currentTarget.value)} />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_display_name")}>
+                <input class={fieldClass} placeholder={t("cfg_name_placeholder")} value={provider.name} oninput={(e) => setProviderField("name", e.currentTarget.value)} />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_api_key")}>
+                <input
+                  class={fieldClass}
+                  type="password"
+                  placeholder={t("cfg_api_key_placeholder")}
+                  value={provider.apiKey}
+                  oninput={(e) => setProviderField("apiKey", e.currentTarget.value)}
+                />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_builtin_base_url_label")}>
+                <input
+                  class={fieldClass}
+                  placeholder={t("cfg_builtin_base_url_placeholder")}
+                  value={provider.baseURL}
+                  oninput={(e) => setProviderField("baseURL", e.currentTarget.value)}
+                />
+              </FieldLabel>
+              {#if provider.baseURL.trim()}
+                <FieldLabel title={t("cfg_protocol")} class="max-w-[220px]">
+                  <select
+                    class={selectClass}
+                    value={provider.api}
+                    onchange={(e) =>
+                      store.updateSelectedProvider((next) => {
+                        next.api = e.currentTarget.value as APIKind;
+                        next.compatBaseURL = "";
+                      })}
+                  >
+                    {#each API_KINDS as kind}
+                      <option value={kind}>{API_TITLE[kind]}</option>
+                    {/each}
+                  </select>
+                </FieldLabel>
               {/if}
             </div>
+            <p class="text-[11px] text-slate-400 leading-relaxed">{t("cfg_builtin_info")}</p>
+          {:else}
+            <div class="grid grid-cols-2 gap-x-3 gap-y-2.5">
+              <FieldLabel title={t("cfg_id")}>
+                <input class={fieldClass} placeholder={t("cfg_id_placeholder")} value={provider.id} oninput={(e) => setProviderField("id", e.currentTarget.value)} />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_display_name")}>
+                <input class={fieldClass} placeholder={t("cfg_name_placeholder")} value={provider.name} oninput={(e) => setProviderField("name", e.currentTarget.value)} />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_base_url")}>
+                <input class={fieldClass} placeholder={t("cfg_base_url_placeholder")} value={provider.baseURL} oninput={(e) => setProviderField("baseURL", e.currentTarget.value)} />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_protocol")} class="max-w-[220px]">
+                <select
+                  class={selectClass}
+                  value={provider.api}
+                  onchange={(e) =>
+                    store.updateSelectedProvider((next) => {
+                      next.api = e.currentTarget.value as APIKind;
+                      next.compatBaseURL = "";
+                    })}
+                >
+                  {#each API_KINDS as kind}
+                    <option value={kind}>{API_TITLE[kind]}</option>
+                  {/each}
+                </select>
+              </FieldLabel>
+              <FieldLabel title={t("cfg_catalog_url")}>
+                <input
+                  class={fieldClass}
+                  placeholder={t("cfg_catalog_url_placeholder")}
+                  value={provider.catalogURL}
+                  oninput={(e) => setProviderField("catalogURL", e.currentTarget.value)}
+                />
+              </FieldLabel>
+              <FieldLabel title={t("cfg_api_key")}>
+                <input
+                  class={fieldClass}
+                  type="password"
+                  placeholder={t("cfg_api_key_placeholder")}
+                  value={provider.apiKey}
+                  oninput={(e) => setProviderField("apiKey", e.currentTarget.value)}
+                />
+              </FieldLabel>
+            </div>
+            <p class="text-[11px] text-slate-400 leading-relaxed">{t("cfg_catalog_hint")}</p>
+            <p class="text-[11px] text-slate-400 leading-relaxed">{t("cfg_base_url_hint")}</p>
+            {#if provider.api === "google"}
+              <p class="text-[11px] text-slate-400 leading-relaxed">
+                {t("cfg_google_protocol_hint", {
+                  agents: agentsWithoutAPI("google")
+                    .map((kind) => AGENT_TITLE[kind])
+                    .join(i18n.locale.startsWith("zh") ? "、" : ", "),
+                })}
+              </p>
+              <div class="flex items-center gap-2 flex-wrap">
+                <button type="button" class={btnBorder} disabled={checking} onclick={() => checkCompat()}>
+                  {#if checking}
+                    <LoaderCircle class="h-3 w-3 animate-spin" />
+                  {/if}
+                  {t("cfg_check_compat")}
+                </button>
+                {#if provider.compatBaseURL?.trim()}
+                  <span class="text-[11px] text-slate-500 min-w-0 truncate">{t("cfg_compat_status", { url: provider.compatBaseURL })}</span>
+                  <button type="button" class={btnGhost} onclick={() => clearCompat()}>{t("cfg_compat_clear")}</button>
+                {:else}
+                  <span class="text-[11px] text-slate-400">{t("cfg_compat_undetected")}</span>
+                {/if}
+              </div>
+            {/if}
           {/if}
         </ConfigCard>
 
+        {#if !provider.authOnly}
         <ConfigCard>
           <div class="flex items-center gap-2">
             <div class="flex-1 min-w-0">
@@ -574,6 +701,7 @@
             </button>
           </div>
         </ConfigCard>
+        {/if}
       </div>
       <SaveBar
         isDirty={store.isDirty}

@@ -106,6 +106,10 @@ impl AgentKind {
         )
     }
 
+    pub fn supports_builtin_auth(self) -> bool {
+        matches!(self, Self::Opencode | Self::Pi | Self::Omp | Self::Dsh)
+    }
+
     pub fn supports_mcp(self) -> bool {
         true
     }
@@ -137,7 +141,7 @@ impl AgentKind {
             ),
             Self::Zcode => "~/.zcode/v2/config.json".to_string(),
             Self::Grok => "~/.grok/config.toml".to_string(),
-            Self::Pi => "~/.pi/agent/models.json".to_string(),
+            Self::Pi => "~/.pi/agent/models.json · ~/.pi/agent/auth.json".to_string(),
             Self::Omp => "~/.omp/agent/models.yml".to_string(),
             Self::Antigravity => "~/.gemini/config/mcp_config.json · ~/.gemini/config/AGENTS.md".to_string(),
             Self::Claude => "~/.claude.json · ~/.claude/CLAUDE.md".to_string(),
@@ -289,6 +293,10 @@ fn default_true() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// USD per million tokens, the unit every supported agent's config uses.
@@ -485,12 +493,17 @@ pub struct Provider {
     pub compat_base_url: String,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    #[serde(rename = "authOnly", default, skip_serializing_if = "is_false")]
+    pub auth_only: bool,
     #[serde(default)]
     pub models: Vec<ModelEntry>,
 }
 
 impl Provider {
     pub fn exportable_to(&self, kind: AgentKind) -> bool {
+        if self.auth_only {
+            return kind.supports_builtin_auth();
+        }
         kind.supports(self.api)
             || (self.api == APIKind::Google && !self.compat_base_url.trim().is_empty())
     }
@@ -505,6 +518,7 @@ impl Provider {
             api_key: String::new(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: Vec::new(),
         }
     }
@@ -586,6 +600,12 @@ pub struct AgentSettings {
     pub small_model: String,
     #[serde(rename = "pickedModelIDs", default)]
     pub picked_model_ids: Vec<String>,
+    #[serde(
+        rename = "skippedAuthProviderIDs",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub skipped_auth_provider_ids: Vec<String>,
     #[serde(rename = "instructionOn", default = "default_true")]
     pub instruction_on: bool,
     #[serde(rename = "mcpIDs", default)]
@@ -602,6 +622,7 @@ impl Default for AgentSettings {
             effort_by_model: BTreeMap::new(),
             small_model: String::new(),
             picked_model_ids: Vec::new(),
+            skipped_auth_provider_ids: Vec::new(),
             instruction_on: true,
             mcp_ids: Vec::new(),
             profile: String::new(),
@@ -662,6 +683,26 @@ impl AgentSettings {
             .get(r#ref)
             .map(|value| value.as_str())
             .unwrap_or(self.effort.as_str())
+    }
+
+    pub fn is_auth_provider_picked(&self, provider_id: &str) -> bool {
+        !self
+            .skipped_auth_provider_ids
+            .iter()
+            .any(|id| id == provider_id)
+    }
+
+    pub fn set_auth_provider_picked(&mut self, provider_id: &str, on: bool) {
+        if on {
+            self.skipped_auth_provider_ids
+                .retain(|id| id != provider_id);
+        } else if !self
+            .skipped_auth_provider_ids
+            .iter()
+            .any(|id| id == provider_id)
+        {
+            self.skipped_auth_provider_ids.push(provider_id.to_string());
+        }
     }
 }
 
@@ -818,7 +859,7 @@ impl AppDocument {
     pub fn catalog_refs(&self) -> Vec<String> {
         self.providers
             .iter()
-            .filter(|provider| provider.enabled)
+            .filter(|provider| provider.enabled && !provider.auth_only)
             .flat_map(|provider| {
                 provider
                     .models
@@ -835,13 +876,16 @@ impl AppDocument {
             .providers
             .iter()
             .filter(|provider| {
-                provider.enabled && provider.exportable_to(kind) && !provider.models.is_empty()
+                provider.enabled
+                    && !provider.auth_only
+                    && provider.exportable_to(kind)
+                    && !provider.models.is_empty()
             })
             .count()
             > 1;
         let mut choices = Vec::new();
         for provider in &self.providers {
-            if !provider.enabled || !provider.exportable_to(kind) {
+            if !provider.enabled || provider.auth_only || !provider.exportable_to(kind) {
                 continue;
             }
             let provider_name = if provider.name.is_empty() {
@@ -907,6 +951,17 @@ impl AppDocument {
                 .picked_model_ids
                 .iter()
                 .map(|id| remap(id))
+                .collect();
+            settings.skipped_auth_provider_ids = settings
+                .skipped_auth_provider_ids
+                .iter()
+                .map(|id| {
+                    if id == old_id {
+                        new_id.to_string()
+                    } else {
+                        id.clone()
+                    }
+                })
                 .collect();
             settings.effort_by_model = settings
                 .effort_by_model
@@ -1061,6 +1116,7 @@ mod tests {
                 api_key: String::new(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("gemini-flash", "Flash")],
             },
             Provider {
@@ -1072,6 +1128,7 @@ mod tests {
                 api_key: String::new(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
         ];
@@ -1122,6 +1179,7 @@ mod tests {
             api_key: String::new(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 ModelEntry::new("flash", "Flash"),
                 ModelEntry::new("pro", "Pro"),
@@ -1283,5 +1341,67 @@ mod tests {
             Some("@opencode/ai/providers/openai-compatible/images")
         );
         assert_eq!(APIKind::Anthropic.open_code_image_package(), None);
+    }
+
+    #[test]
+    fn builtin_auth_support_and_serde_defaults() {
+        for kind in [
+            AgentKind::Opencode,
+            AgentKind::Pi,
+            AgentKind::Omp,
+            AgentKind::Dsh,
+        ] {
+            assert!(kind.supports_builtin_auth(), "{kind:?}");
+        }
+        for kind in [
+            AgentKind::Zcode,
+            AgentKind::Grok,
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Antigravity,
+            AgentKind::Gemini,
+            AgentKind::Cursor,
+            AgentKind::Qwen,
+        ] {
+            assert!(!kind.supports_builtin_auth(), "{kind:?}");
+        }
+
+        let legacy: Provider = serde_json::from_value(serde_json::json!({
+            "id": "google",
+            "name": "Google",
+            "baseURL": "",
+            "api": "google",
+            "apiKey": "sk-gem",
+            "models": []
+        }))
+        .unwrap();
+        assert!(!legacy.auth_only);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("authOnly").is_none());
+
+        let mut auth_provider = Provider::new("google", "Google", "");
+        auth_provider.auth_only = true;
+        auth_provider.api = APIKind::Google;
+        auth_provider.api_key = "sk-gem".into();
+        assert!(auth_provider.exportable_to(AgentKind::Pi));
+        assert!(auth_provider.exportable_to(AgentKind::Opencode));
+        assert!(!auth_provider.exportable_to(AgentKind::Grok));
+
+        let mut document = AppDocument::default();
+        document.providers = vec![auth_provider];
+        assert!(document.catalog_refs().is_empty());
+        assert!(document.picked_choices(AgentKind::Pi).is_empty());
+
+        let mut settings = AgentSettings::default();
+        assert!(settings.is_auth_provider_picked("google"));
+        settings.set_auth_provider_picked("google", false);
+        assert!(!settings.is_auth_provider_picked("google"));
+        assert_eq!(settings.skipped_auth_provider_ids, ["google"]);
+        document.set_settings(settings, AgentKind::Pi);
+        document.rename_provider_refs("google", "google-work");
+        assert_eq!(
+            document.settings(AgentKind::Pi).skipped_auth_provider_ids,
+            ["google-work"]
+        );
     }
 }

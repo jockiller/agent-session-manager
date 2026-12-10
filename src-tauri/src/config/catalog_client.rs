@@ -717,6 +717,7 @@ mod tests {
             api_key: key.into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new(model_id, "Flash")],
         }
     }
@@ -769,6 +770,7 @@ mod tests {
             api_key: "secret-compat".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![model],
         };
         let url = check_compat(&provider).await.unwrap();

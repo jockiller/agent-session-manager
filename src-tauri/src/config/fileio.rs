@@ -339,6 +339,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         document.set_settings(

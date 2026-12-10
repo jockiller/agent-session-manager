@@ -80,6 +80,7 @@ export type Provider = {
   catalogURL: string;
   apiKey: string;
   enabled: boolean;
+  authOnly: boolean;
   models: ModelEntry[];
   compatBaseURL?: string;
 };
@@ -180,6 +181,7 @@ export type AgentSettings = {
   effortByModel: Record<string, string>;
   smallModel: string;
   pickedModelIDs: string[];
+  skippedAuthProviderIDs: string[];
   instructionOn: boolean;
   mcpIDs: string[];
   profile: string;

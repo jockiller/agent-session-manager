@@ -34,6 +34,13 @@ pub fn apply(
         endpoint::prune_providers(&mut providers, &request.providers, &request.retired);
         for provider in &request.providers {
             let key = request.keys.get(&provider.id).cloned().unwrap_or_default();
+            if provider.auth_only {
+                providers.insert(
+                    provider.id.clone(),
+                    Value::Object(open_code_builtin_provider(provider, &key)),
+                );
+                continue;
+            }
             let existing = providers.get(&provider.id).cloned();
             providers.insert(
                 provider.id.clone(),
@@ -127,6 +134,24 @@ pub fn apply(
         )?;
     }
     Ok(())
+}
+
+fn open_code_builtin_provider(provider: &Provider, key: &str) -> Map<String, Value> {
+    let mut settings = Map::new();
+    if !provider.base_url.trim().is_empty() {
+        settings.insert(
+            "baseURL".into(),
+            Value::String(endpoint::for_sdk(&provider.base_url, provider.api)),
+        );
+    }
+    if !key.trim().is_empty() {
+        settings.insert("apiKey".into(), Value::String(key.trim().to_string()));
+    }
+    let mut object = Map::new();
+    if !settings.is_empty() {
+        object.insert("settings".into(), Value::Object(settings));
+    }
+    object
 }
 
 fn open_code_provider(
@@ -391,6 +416,7 @@ mod tests {
                 api_key: "sk-a".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
             Provider {
@@ -402,6 +428,7 @@ mod tests {
                 api_key: "sk-b".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m2", "M2")],
             },
         ];
@@ -439,6 +466,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![flash, grok],
         }];
         document.library.instructions = "keep diffs small".into();
@@ -557,6 +585,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![flash, grok],
         }];
         let mut settings = AgentSettings {
@@ -623,6 +652,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry {
                 efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
                 ..ModelEntry::new("claude-opus-5-5", "Claude Opus 5.5")
@@ -705,6 +735,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry {
                 efforts: Some(vec![
                     "minimal".into(),
@@ -817,6 +848,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         apply_to(&document, home);
@@ -843,6 +875,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("sonnet", "Sonnet")],
         }];
         apply_to(&document, home);
@@ -883,6 +916,7 @@ mod tests {
                 api_key: "sk-relay".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry {
                     efforts: Some(vec!["low".into(), "high".into()]),
                     ..ModelEntry::new("opus", "Opus")
@@ -982,6 +1016,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         document.library.instructions = "keep diffs small".into();
@@ -1046,6 +1081,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         let outcome = apply_to(&document, home);
@@ -1099,6 +1135,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 image,
                 ModelEntry::new("flash", "Flash"),
@@ -1177,6 +1214,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry {
                 cost: Some(crate::config::models::ModelCost {
                     input: Some(0.75),
@@ -1237,6 +1275,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry {
                 cost: Some(crate::config::models::ModelCost {
                     input: None,
@@ -1271,5 +1310,75 @@ mod tests {
                 .and_then(Value::as_f64),
             Some(0.3)
         );
+    }
+
+    #[test]
+    fn opencode_auth_only_provider_writes_settings_only_and_is_idempotent() {
+        let dir = TestDir::new("oc_auth_only");
+        let home = dir.path();
+        let paths = live_paths(home);
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &paths.config,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "model": "google/gemini-2.5-pro",
+                "providers": {
+                    "foreign": {"settings": {"apiKey": "sk-keep"}}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "");
+        google.api = APIKind::Google;
+        google.api_key = "  sk-gem  ".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        let first = apply_to(&document, home);
+        assert!(!first.written.is_empty());
+        let root = read_json_object(&paths.config);
+        assert_eq!(root["model"], "google/gemini-2.5-pro");
+        let provider = &root["providers"]["google"];
+        assert_eq!(provider["settings"]["apiKey"], "sk-gem");
+        assert!(provider["settings"].get("baseURL").is_none());
+        assert!(provider.get("package").is_none());
+        assert!(provider.get("models").is_none());
+        assert!(provider.get("name").is_none());
+        assert_eq!(root["providers"]["foreign"]["settings"]["apiKey"], "sk-keep");
+
+        let second = apply_to(&document, home);
+        assert!(second.written.is_empty());
+    }
+
+    #[test]
+    fn opencode_auth_only_provider_with_base_url_and_retire_pruning() {
+        let dir = TestDir::new("oc_auth_only_proxy");
+        let home = dir.path();
+        let paths = live_paths(home);
+
+        let mut google = Provider::new("google", "Google", "https://proxy.example");
+        google.api = APIKind::Google;
+        google.api_key = "sk-gem".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        apply_to(&document, home);
+        let root = read_json_object(&paths.config);
+        assert_eq!(
+            root["providers"]["google"]["settings"]["baseURL"],
+            "https://proxy.example/v1beta"
+        );
+        assert_eq!(root["providers"]["google"]["settings"]["apiKey"], "sk-gem");
+
+        let mut settings = document.settings(AgentKind::Opencode);
+        settings.set_auth_provider_picked("google", false);
+        document.set_settings(settings, AgentKind::Opencode);
+        apply_to(&document, home);
+        let pruned = read_json_object(&paths.config);
+        assert!(pruned["providers"].get("google").is_none());
     }
 }

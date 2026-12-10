@@ -107,6 +107,22 @@ fn write_models(
                 .collect::<Vec<_>>(),
             _ => Vec::new(),
         };
+        if provider.auth_only {
+            let trimmed_base = provider.base_url.trim();
+            if trimmed_base.is_empty() && preserved.is_empty() {
+                providers.remove(&provider.id);
+            } else {
+                let mut entry = Map::new();
+                if !trimmed_base.is_empty() {
+                    entry.insert("baseUrl".into(), Value::String(base_url(provider)));
+                }
+                for (key, value) in preserved {
+                    entry.insert(key, value);
+                }
+                providers.insert(provider.id.clone(), Value::Object(entry));
+            }
+            continue;
+        }
         let previous_api_key = previous
             .and_then(|p| p.get("apiKey"))
             .and_then(Value::as_str)
@@ -131,6 +147,9 @@ fn write_models(
         }
         providers.insert(provider.id.clone(), Value::Object(entry));
     }
+    if !path.exists() && providers.is_empty() && models.is_empty() {
+        return Ok(());
+    }
     models.insert("providers".into(), Value::Object(providers));
     write_json_map(ctx.session, request.kind.raw(), &models, path, 0o644)?;
     Ok(())
@@ -141,6 +160,7 @@ fn prune_providers(providers: &mut Map<String, Value>, request: &ApplyRequest) {
     let keep: HashSet<&str> = request
         .providers
         .iter()
+        .filter(|provider| !provider.auth_only || !provider.base_url.trim().is_empty())
         .map(|provider| provider.id.as_str())
         .collect();
     let retired = request.retired_ids();
@@ -183,11 +203,31 @@ fn write_auth(
     ctx: &mut ApplyContext<'_>,
 ) -> Result<(), ApplyError> {
     let mut auth = read_json_object(path);
+    let active_ids: HashSet<&str> = request
+        .providers
+        .iter()
+        .map(|provider| provider.id.as_str())
+        .collect();
+    for retired_id in request.retired_ids() {
+        if active_ids.contains(retired_id.as_str()) {
+            continue;
+        }
+        let is_api_key = auth
+            .get(&retired_id)
+            .and_then(Value::as_object)
+            .and_then(|entry| entry.get("type"))
+            .and_then(Value::as_str)
+            == Some("api_key");
+        if is_api_key {
+            auth.remove(&retired_id);
+        }
+    }
     for provider in &request.providers {
         let Some(key) = request.keys.get(&provider.id) else {
             continue;
         };
-        if key.trim().is_empty() {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
             continue;
         }
         if let Some(Value::Object(current)) = auth.get(&provider.id) {
@@ -199,7 +239,7 @@ fn write_auth(
         }
         let mut entry = Map::new();
         entry.insert("type".into(), Value::String("api_key".into()));
-        entry.insert("key".into(), Value::String(key.clone()));
+        entry.insert("key".into(), Value::String(trimmed.to_string()));
         auth.insert(provider.id.clone(), Value::Object(entry));
     }
     write_json_map(ctx.session, request.kind.raw(), &auth, path, 0o600)?;
@@ -514,6 +554,7 @@ mod tests {
             api_key: "sk-relay".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 ModelEntry {
                     context: Some(200_000),
@@ -576,6 +617,7 @@ mod tests {
                 api_key: "sk-a".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
             Provider {
@@ -587,6 +629,7 @@ mod tests {
                 api_key: "sk-b".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m2", "M2")],
             },
         ];
@@ -828,6 +871,7 @@ mod tests {
                 api_key: "sk-relay".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry {
                     efforts: Some(vec!["low".into(), "high".into()]),
                     ..ModelEntry::new("opus", "Opus")
@@ -864,6 +908,7 @@ mod tests {
             api_key: "sk-relay".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         document.set_settings(
@@ -1081,6 +1126,7 @@ mod tests {
             api_key: api_key.into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("qwen3.5-9b-heretic", "Qwen3.5")],
         }];
         document.set_settings(
@@ -1189,5 +1235,116 @@ mod tests {
 
         let auth = read_json(&sibling(&paths.config, "auth.json"));
         assert_eq!(auth["local"]["key"], "sk-real");
+    }
+
+    #[test]
+    fn pi_auth_only_provider_writes_only_auth_json_and_is_idempotent() {
+        let dir = TestDir::new("pi_auth_only");
+        let home = dir.path();
+        let empty = HashMap::new();
+        let paths = pi_paths(home, &empty);
+
+        let mut google = Provider::new("google", "Google", "");
+        google.api = APIKind::Google;
+        google.api_key = "  sk-gem  ".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        let first = apply_pi(&document, home, &empty);
+        assert!(!first.written.is_empty());
+        assert!(!paths.config.exists(), "models.json should not be created");
+
+        let auth_path = sibling(&paths.config, "auth.json");
+        let auth = read_json(&auth_path);
+        assert_eq!(auth["google"]["type"], "api_key");
+        assert_eq!(auth["google"]["key"], "sk-gem");
+
+        let second = apply_pi(&document, home, &empty);
+        assert!(second.written.is_empty());
+    }
+
+    #[test]
+    fn pi_auth_only_provider_with_base_url_writes_proxy_only_in_models_json() {
+        let dir = TestDir::new("pi_auth_only_proxy");
+        let home = dir.path();
+        let empty = HashMap::new();
+        let paths = pi_paths(home, &empty);
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &paths.config,
+            serde_json::to_vec_pretty(&json!({
+                "providers": {
+                    "google": {
+                        "api": "google-generative-ai",
+                        "modelOverrides": {"gemini-2.5-flash": {"reasoning": true}},
+                        "models": [{"id": "stale"}]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "https://proxy.example");
+        google.api = APIKind::Google;
+        google.api_key = "sk-gem".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        apply_pi(&document, home, &empty);
+        let models = read_json(&paths.config);
+        let entry = &models["providers"]["google"];
+        assert_eq!(entry["baseUrl"], "https://proxy.example/v1beta");
+        assert!(entry.get("api").is_none());
+        assert!(entry.get("models").is_none());
+        assert!(entry.get("apiKey").is_none());
+        assert_eq!(entry["modelOverrides"]["gemini-2.5-flash"]["reasoning"], true);
+    }
+
+    #[test]
+    fn pi_retiring_auth_only_provider_prunes_api_key_and_preserves_oauth_and_foreign() {
+        let dir = TestDir::new("pi_retire_auth");
+        let home = dir.path();
+        let empty = HashMap::new();
+        let paths = pi_paths(home, &empty);
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            sibling(&paths.config, "auth.json"),
+            serde_json::to_vec_pretty(&json!({
+                "google": {"type": "api_key", "key": "sk-gem"},
+                "anthropic": {"type": "oauth", "access": "tok"},
+                "foreign": {"type": "api_key", "key": "sk-keep"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &paths.config,
+            serde_json::to_vec_pretty(&json!({
+                "providers": {
+                    "google": {"baseUrl": "https://proxy.example/v1beta"}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "https://proxy.example");
+        google.api = APIKind::Google;
+        google.api_key = "sk-gem".into();
+        google.auth_only = true;
+        google.enabled = false;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        apply_pi(&document, home, &empty);
+        let auth = read_json(&sibling(&paths.config, "auth.json"));
+        assert!(auth.get("google").is_none());
+        assert_eq!(auth["anthropic"]["type"], "oauth");
+        assert_eq!(auth["foreign"]["key"], "sk-keep");
+        let models = read_json(&paths.config);
+        assert!(models["providers"].get("google").is_none());
     }
 }

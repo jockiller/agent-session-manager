@@ -587,6 +587,7 @@ mod tests {
                 api_key: "sk-a".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
             Provider {
@@ -598,6 +599,7 @@ mod tests {
                 api_key: "sk-b".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m2", "M2")],
             },
         ];
@@ -625,6 +627,7 @@ mod tests {
             api_key: "sk-relay".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 ModelEntry {
                     id: "opus".into(),
@@ -1051,6 +1054,7 @@ mod tests {
                 api_key: "sk-relay".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry {
                     id: "opus".into(),
                     request_id: None,

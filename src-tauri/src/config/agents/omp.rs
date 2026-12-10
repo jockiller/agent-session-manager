@@ -75,7 +75,12 @@ fn write_models(
     for provider in &request.providers {
         body.push(format!("  {}:", yaml_text::scalar_key(&provider.id)));
         let key = request.keys.get(&provider.id).cloned().unwrap_or_default();
-        yaml_text::emit_children(&children(provider, &key), 4, &mut body);
+        let pairs = if provider.auth_only {
+            builtin_children(provider, &key)
+        } else {
+            children(provider, &key)
+        };
+        yaml_text::emit_children(&pairs, 4, &mut body);
         if let Some(extra) = preserved.get(&provider.id) {
             body.extend(extra.iter().cloned());
         }
@@ -101,6 +106,10 @@ fn write_config(
             if block.key == "default" {
                 if !base.is_empty() {
                     roles.push((block.key, base.clone()));
+                } else if let Some(value) = yaml_text::value_of_child(&block.key, header, &lines) {
+                    if !request.clears_default(&value) {
+                        roles.push((block.key, value));
+                    }
                 }
                 continue;
             }
@@ -129,6 +138,18 @@ fn write_config(
         lines.remove(header);
     }
     write_yaml(ctx, request.kind.raw(), path, lines, 0o644)
+}
+
+fn builtin_children(provider: &Provider, key: &str) -> Vec<(String, YamlValue)> {
+    let mut pairs = Vec::new();
+    if !provider.base_url.trim().is_empty() {
+        pairs.push(("baseUrl".into(), YamlValue::Scalar(pi::base_url(provider))));
+    }
+    let trimmed = key.trim();
+    if !trimmed.is_empty() {
+        pairs.push(("apiKey".into(), YamlValue::Scalar(trimmed.to_string())));
+    }
+    pairs
 }
 
 fn children(provider: &Provider, key: &str) -> Vec<(String, YamlValue)> {
@@ -402,6 +423,7 @@ mod tests {
             api_key: "sk-relay".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 ModelEntry {
                     context: Some(200_000),
@@ -588,6 +610,7 @@ otherSetting: keep
                 api_key: "sk-relay".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry {
                     efforts: Some(vec!["low".into(), "high".into()]),
                     ..ModelEntry::new("opus", "Opus")
@@ -735,6 +758,7 @@ defaultThinkingLevel: low
             api_key: "sk-google".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 ModelEntry {
                     efforts: Some(vec![
@@ -860,6 +884,7 @@ defaultThinkingLevel: low
                 api_key: "sk".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry {
                     efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
                     ..ModelEntry::new(model_id, model_id)
@@ -898,6 +923,7 @@ defaultThinkingLevel: low
             api_key: "sk".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![
                 ModelEntry {
                     efforts: Some(vec!["low".into(), "high".into()]),
@@ -972,5 +998,90 @@ defaultThinkingLevel: low
         assert_eq!(rate("output"), Some(7.5));
         assert_eq!(rate("cacheRead"), Some(0.15));
         assert_eq!(rate("cacheWrite"), Some(0.0));
+    }
+
+    #[test]
+    fn omp_auth_only_provider_writes_key_override_only_and_is_idempotent() {
+        let dir = TestDir::new("omp_auth_only");
+        let home = dir.path();
+        let empty = HashMap::new();
+        let paths = omp_paths(home, &empty);
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            pi::sibling(&paths.config, "config.yml"),
+            "modelRoles:\n  default: google/gemini-2.5-pro\n",
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "");
+        google.api = APIKind::Google;
+        google.api_key = "  sk-gem  ".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        let first = apply_omp(&document, home, &empty);
+        assert!(!first.written.is_empty());
+        let models = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(models.contains("  google:\n    apiKey: sk-gem"), "{models}");
+        assert!(!models.contains("baseUrl"), "{models}");
+        assert!(!models.contains("models:"), "{models}");
+        assert!(!models.contains("api:"), "{models}");
+        assert!(!models.contains("auth:"), "{models}");
+        let config = std::fs::read_to_string(pi::sibling(&paths.config, "config.yml")).unwrap();
+        assert!(config.contains("default: google/gemini-2.5-pro"), "{config}");
+
+        let second = apply_omp(&document, home, &empty);
+        assert!(second.written.is_empty());
+    }
+
+    #[test]
+    fn omp_auth_only_provider_with_base_url_preserves_overrides_and_prunes_on_retire() {
+        let dir = TestDir::new("omp_auth_only_proxy");
+        let home = dir.path();
+        let empty = HashMap::new();
+        let paths = omp_paths(home, &empty);
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &paths.config,
+            r#"providers:
+  foreign:
+    api: openai-completions
+    baseUrl: https://foreign.example/v1
+    models: []
+  google:
+    api: google-generative-ai
+    modelOverrides:
+      gemini-2.5-flash:
+        maxTokens: 16384
+    models:
+      - id: stale
+"#,
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "https://proxy.example");
+        google.api = APIKind::Google;
+        google.api_key = "sk-gem".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        apply_omp(&document, home, &empty);
+        let models = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(models.contains("  foreign:"), "{models}");
+        assert!(models.contains("baseUrl: https://proxy.example/v1beta"), "{models}");
+        assert!(models.contains("apiKey: sk-gem"), "{models}");
+        assert!(models.contains("modelOverrides:"), "{models}");
+        assert!(!models.contains("id: stale"), "{models}");
+        assert!(!models.contains("api: google-generative-ai"), "{models}");
+
+        let mut settings = document.settings(AgentKind::Omp);
+        settings.set_auth_provider_picked("google", false);
+        document.set_settings(settings, AgentKind::Omp);
+        apply_omp(&document, home, &empty);
+        let pruned = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(pruned.contains("  foreign:"), "{pruned}");
+        assert!(!pruned.contains("  google:"), "{pruned}");
     }
 }

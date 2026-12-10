@@ -246,7 +246,8 @@ impl ApplyRequest {
             parts[0].to_string()
         } else {
             self.providers
-                .first()
+                .iter()
+                .find(|provider| !provider.models.is_empty())
                 .map(|provider| provider.id.clone())
                 .unwrap_or_default()
         }
@@ -259,8 +260,8 @@ impl ApplyRequest {
             parts[1].to_string()
         } else {
             self.providers
-                .first()
-                .and_then(|provider| provider.models.first())
+                .iter()
+                .find_map(|provider| provider.models.first())
                 .map(|model| model.id.clone())
                 .unwrap_or_default()
         }
@@ -310,6 +311,20 @@ pub fn apply_request_with_scope(
         if !provider.enabled {
             copy.models = display_name::apply(&provider.models);
             retired.push(copy);
+            continue;
+        }
+        if provider.auth_only {
+            copy.models.clear();
+            let has_config =
+                !provider.api_key.trim().is_empty() || !provider.base_url.trim().is_empty();
+            if kind.supports_builtin_auth()
+                && has_config
+                && settings.is_auth_provider_picked(&provider.id)
+            {
+                filtered.push(copy);
+            } else {
+                retired.push(copy);
+            }
             continue;
         }
         let models: Vec<ModelEntry> = provider
@@ -686,6 +701,7 @@ mod tests {
                 api_key: "sk-a".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
             Provider {
@@ -697,6 +713,7 @@ mod tests {
                 api_key: "sk-b".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m2", "M2")],
             },
         ];
@@ -747,6 +764,7 @@ mod tests {
                 api_key: "sk-google".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![flash, nothink, only_xhigh],
             },
             Provider {
@@ -758,6 +776,7 @@ mod tests {
                 api_key: "sk-a".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry::new("m1", "M1")],
             },
         ];
@@ -1288,5 +1307,44 @@ api_backend = "chat_completions"
         let extra = found.iter().find(|item| item.server.id == "extra").unwrap();
         assert!(!extra.in_library);
         assert_eq!(extra.agents, vec!["antigravity".to_string()]);
+    }
+
+    #[test]
+    fn auth_only_provider_routes_only_to_supported_builtin_agents() {
+        let mut document = AppDocument::default();
+        let mut google = Provider::new("google", "Google", "");
+        google.api = APIKind::Google;
+        google.api_key = "sk-gem".into();
+        google.auth_only = true;
+        document.providers = vec![google];
+
+        for kind in [
+            AgentKind::Pi,
+            AgentKind::Opencode,
+            AgentKind::Omp,
+            AgentKind::Dsh,
+        ] {
+            let req = apply_request(&document, kind);
+            assert_eq!(req.providers.len(), 1, "{kind:?}");
+            assert!(req.retired.is_empty(), "{kind:?}");
+        }
+        for kind in [AgentKind::Zcode, AgentKind::Grok] {
+            let req = apply_request(&document, kind);
+            assert!(req.providers.is_empty(), "{kind:?}");
+            assert_eq!(req.retired_ids(), HashSet::from(["google".to_string()]));
+        }
+
+        let mut settings = document.settings(AgentKind::Opencode);
+        settings.set_auth_provider_picked("google", false);
+        document.set_settings(settings, AgentKind::Opencode);
+        let skipped = apply_request(&document, AgentKind::Opencode);
+        assert!(skipped.providers.is_empty());
+        assert_eq!(skipped.retired_ids(), HashSet::from(["google".to_string()]));
+        assert_eq!(apply_request(&document, AgentKind::Pi).providers.len(), 1);
+
+        document.providers[0].api_key.clear();
+        let empty = apply_request(&document, AgentKind::Pi);
+        assert!(empty.providers.is_empty());
+        assert_eq!(empty.retired_ids(), HashSet::from(["google".to_string()]));
     }
 }

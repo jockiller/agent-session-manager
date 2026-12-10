@@ -298,6 +298,7 @@ mod tests {
             api_key: String::new(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: Vec::new(),
         };
         let urls = incoming_urls(&[provider]);
@@ -334,6 +335,7 @@ mod tests {
             api_key: String::new(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: Vec::new(),
         };
         let urls = incoming_urls(&[provider]);
@@ -349,6 +351,7 @@ mod tests {
             api_key: String::new(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: Vec::new(),
         };
         let urls = incoming_urls(&[pasted]);

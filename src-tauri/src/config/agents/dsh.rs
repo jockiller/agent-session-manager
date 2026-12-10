@@ -37,6 +37,17 @@ pub fn env_name(provider_id: &str) -> String {
     format!("{}_API_KEY", if safe.is_empty() { "PROVIDER" } else { &safe })
 }
 
+pub fn provider_env_name(provider: &Provider) -> String {
+    if provider.auth_only {
+        match provider.id.as_str() {
+            "google" => return "GEMINI_API_KEY".to_string(),
+            "huggingface" => return "HF_TOKEN".to_string(),
+            _ => {}
+        }
+    }
+    env_name(&provider.id)
+}
+
 pub fn apply(request: &ApplyRequest, paths: &AgentPaths, ctx: &mut ApplyContext<'_>) -> Result<(), ApplyError> {
     let Some(dsh_root) = paths.instructions.parent() else {
         return Err(ApplyError::NotInstalled("DSH".into()));
@@ -71,6 +82,19 @@ fn write_patch(request: &ApplyRequest, path: &Path, ctx: &mut ApplyContext<'_>) 
     let mut items = split_top_level(&existing);
     if request.write_providers {
         let leftover = leftover_providers(&items, request);
+        let kept_default = if request.default_bare_model_id().is_empty() {
+            items
+                .iter()
+                .find(|item| {
+                    is_default_model(item)
+                        && !request.providers.is_empty()
+                        && !default_model_provider(item)
+                            .is_some_and(|provider| request.retired_ids().contains(&provider))
+                })
+                .cloned()
+        } else {
+            None
+        };
         items.retain(|item| {
             !is_plugin(item, "llm-pi-ai")
                 && !is_default_model(item)
@@ -79,6 +103,8 @@ fn write_patch(request: &ApplyRequest, path: &Path, ctx: &mut ApplyContext<'_>) 
         items.insert(0, llm_pi_ai_item(request, &leftover));
         if !request.default_bare_model_id().is_empty() {
             items.insert(1, default_model_item(request));
+        } else if let Some(existing_default) = kept_default {
+            items.insert(1, existing_default);
         }
         if request.write_mcp {
             items.extend(mcp_items(&request.mcp));
@@ -115,11 +141,12 @@ fn write_env(request: &ApplyRequest, path: &Path, ctx: &mut ApplyContext<'_>) ->
             .get(&provider.id)
             .cloned()
             .unwrap_or_else(|| provider.api_key.clone());
-        if key.is_empty() {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let name = env_name(&provider.id);
-        let rendered = env_value(&key);
+        let name = provider_env_name(provider);
+        let rendered = env_value(trimmed);
         let mut found = false;
         for line in &mut lines {
             let trimmed = line.trim();
@@ -191,9 +218,38 @@ fn llm_pi_ai_item(request: &ApplyRequest, leftover: &str) -> String {
             .get(&provider.id)
             .cloned()
             .unwrap_or_else(|| provider.api_key.clone());
-        lines.extend(provider_block(provider, &key));
+        if provider.auth_only {
+            lines.extend(builtin_provider_block(provider, &key));
+        } else {
+            lines.extend(provider_block(provider, &key));
+        }
     }
     lines.join("\n")
+}
+
+fn builtin_provider_block(provider: &Provider, key: &str) -> Vec<String> {
+    let mut lines = vec![format!("      {}:", yaml_key(&provider.id))];
+    let display = if provider.name.is_empty() {
+        provider.id.as_str()
+    } else {
+        provider.name.as_str()
+    };
+    if display != provider.id {
+        lines.push(format!("        displayName: {}", yaml_string(display)));
+    }
+    if !key.trim().is_empty() {
+        lines.push(format!(
+            "        apiKeyEnv: {}",
+            yaml_string(&provider_env_name(provider))
+        ));
+    }
+    if !provider.base_url.trim().is_empty() {
+        lines.push(format!(
+            "        baseURL: {}",
+            yaml_string(&endpoint::for_provider(&provider.base_url, provider.api))
+        ));
+    }
+    lines
 }
 
 fn provider_block(provider: &Provider, key: &str) -> Vec<String> {
@@ -352,6 +408,19 @@ fn is_plugin(item: &str, id: &str) -> bool {
 
 fn is_default_model(item: &str) -> bool {
     is_plugin(item, "agent-default-model")
+}
+
+fn default_model_provider(item: &str) -> Option<String> {
+    for line in item.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("provider:") {
+            let value = unquote_simple(rest.trim());
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
 }
 
 /// A generated MCP entry is a top-level `- insert:` whose only child has
@@ -631,6 +700,7 @@ mod tests {
             api_key: "sk-test".into(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![model],
         }
     }
@@ -769,6 +839,7 @@ mod tests {
             api_key: String::new(),
             compat_base_url: String::new(),
             enabled: true,
+            auth_only: false,
             models: vec![ModelEntry::new("flash", "Flash")],
         }];
         apply_doc(&document, home).unwrap();
@@ -796,6 +867,7 @@ mod tests {
                 api_key: "sk-relay".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![model],
             }];
             document.set_settings(
@@ -972,6 +1044,7 @@ mod tests {
                 api_key: "sk".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![
                     ModelEntry {
                         efforts: Some(vec!["low".into(), "high".into()]),
@@ -1000,6 +1073,7 @@ mod tests {
                 api_key: "sk".into(),
                 compat_base_url: String::new(),
                 enabled: true,
+                auth_only: false,
                 models: vec![ModelEntry {
                     efforts: Some(vec!["low".into(), "high".into()]),
                     ..ModelEntry::new("claude-opus-4-6", "Not Anthropic")
@@ -1067,5 +1141,96 @@ mod tests {
             "second apply wrote {:?}",
             second.written
         );
+    }
+
+    #[test]
+    fn dsh_auth_only_provider_writes_catalog_route_and_env_and_is_idempotent() {
+        let dir = TestDir::new("dsh_auth_only");
+        let home = dir.path();
+        std::fs::create_dir_all(home.join(".dsh")).unwrap();
+        let paths = AgentPaths::live(AgentKind::Dsh, home, "web", &HashMap::new());
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &paths.config,
+            "- id: agent-default-model\n  name: \"@deepseek-ai/dsh-agent-default-model\"\n  config:\n    provider: google\n    model: gemini-2.5-pro\n",
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "");
+        google.api = APIKind::Google;
+        google.api_key = "  sk-gem  ".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        let first = apply_doc(&document, home).unwrap();
+        assert!(!first.written.is_empty());
+        let patch = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(patch.contains("      google:"), "{patch}");
+        assert!(patch.contains("        displayName: Google"), "{patch}");
+        assert!(patch.contains("        apiKeyEnv: GEMINI_API_KEY"), "{patch}");
+        assert!(!patch.contains("        api:"), "{patch}");
+        assert!(!patch.contains("        baseURL:"), "{patch}");
+        assert!(!patch.contains("        models:"), "{patch}");
+        assert!(!patch.contains("        reasoning:"), "{patch}");
+        assert!(patch.contains("provider: google"), "{patch}");
+        assert!(patch.contains("model: gemini-2.5-pro"), "{patch}");
+
+        let env = std::fs::read_to_string(paths.extra.as_ref().unwrap()).unwrap();
+        assert!(env.contains("GEMINI_API_KEY=sk-gem"), "{env}");
+
+        let second = apply_doc(&document, home).unwrap();
+        assert!(second.written.is_empty());
+    }
+
+    #[test]
+    fn dsh_auth_only_provider_with_base_url_and_retire_pruning() {
+        let dir = TestDir::new("dsh_auth_only_proxy");
+        let home = dir.path();
+        std::fs::create_dir_all(home.join(".dsh")).unwrap();
+        let paths = AgentPaths::live(AgentKind::Dsh, home, "web", &HashMap::new());
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &paths.config,
+            "\
+- id: llm-pi-ai
+  config:
+    providers:
+      keep:
+        displayName: keep
+        api: openai-completions
+        baseURL: https://other.invalid/v1
+- id: agent-default-model
+  name: \"@deepseek-ai/dsh-agent-default-model\"
+  config:
+    provider: google
+    model: gemini-2.5-pro
+",
+        )
+        .unwrap();
+
+        let mut google = Provider::new("google", "Google", "https://proxy.example");
+        google.api = APIKind::Google;
+        google.api_key = "sk-gem".into();
+        google.auth_only = true;
+        let mut document = AppDocument::default();
+        document.providers = vec![google];
+
+        apply_doc(&document, home).unwrap();
+        let patch = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(patch.contains("        apiKeyEnv: GEMINI_API_KEY"), "{patch}");
+        assert!(patch.contains("        baseURL: https://proxy.example/v1beta"), "{patch}");
+        assert!(patch.contains("      keep:"), "{patch}");
+
+        let mut settings = document.settings(AgentKind::Dsh);
+        settings.set_auth_provider_picked("google", false);
+        document.set_settings(settings, AgentKind::Dsh);
+        apply_doc(&document, home).unwrap();
+        let pruned = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(!pruned.contains("      google:"), "{pruned}");
+        assert!(!pruned.contains("id: agent-default-model"), "{pruned}");
+        assert!(pruned.contains("      keep:"), "{pruned}");
+        let env = std::fs::read_to_string(paths.extra.as_ref().unwrap()).unwrap();
+        assert!(env.contains("GEMINI_API_KEY=sk-gem"), "{env}");
     }
 }

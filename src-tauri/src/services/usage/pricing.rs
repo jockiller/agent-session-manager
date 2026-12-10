@@ -108,6 +108,9 @@ impl PricingResolver {
     ) -> Self {
         let mut provider_rates = HashMap::new();
         for provider in &document.providers {
+            if provider.auth_only {
+                continue;
+            }
             for model in &provider.models {
                 if let Some(cost) = &model.cost {
                     if let Some(rate) = rate_from_cost(cost) {
@@ -282,5 +285,42 @@ mod tests {
         let savings = compute_cache_savings_usd(&rate, 2_000_000);
         // 2M * (3.0 - 0.3) / 1M = 5.4
         assert!((savings - 5.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn auth_only_provider_hidden_models_do_not_override_catalog_pricing() {
+        let mut doc = AppDocument::default();
+        let mut prov = Provider::new("google", "Google", "");
+        prov.auth_only = true;
+        let mut hidden_model = ModelEntry::new("gemini-2.5-pro", "Gemini 2.5 Pro");
+        hidden_model.cost = Some(ModelCost {
+            input: Some(99.0),
+            output: Some(199.0),
+            cache_read: None,
+            cache_write: None,
+        });
+        prov.models = vec![hidden_model];
+        doc.providers.push(prov);
+
+        let mut catalog = HashMap::new();
+        catalog.insert(
+            "gemini-2.5-pro".to_string(),
+            CatalogHit {
+                cost: Some(ModelCost {
+                    input: Some(1.25),
+                    output: Some(10.0),
+                    cache_read: Some(0.31),
+                    cache_write: None,
+                }),
+                ..Default::default()
+            },
+        );
+
+        let resolver = PricingResolver::new(HashMap::new(), &doc, catalog);
+        let rate = resolver
+            .resolve("google/gemini-2.5-pro", "gemini-2.5-pro")
+            .unwrap();
+        assert_eq!(rate.input, 1.25);
+        assert_eq!(rate.output, 10.0);
     }
 }
