@@ -10,6 +10,13 @@ Changelog entries start with 0.1.7. Earlier releases are documented in
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-11
+
+### Added
+
+- **Built-in key-only providers (`authOnly`)**: added a "Built-in (Key Only)" mode with common provider presets (`google`, `openai`, `anthropic`, `deepseek`, `openrouter`, `xai`, `mistral`, `groq`) and optional proxy Base URL so users can supply credentials without maintaining manual model lists.
+- **Per-agent built-in catalog export**: supported key-only built-in providers across OpenCode (`providers.<id>.settings.{apiKey, baseURL}` in `opencode.json`), Pi (`auth.json` plus optional `baseUrl` in `models.json`, with API-key pruning on retire while preserving OAuth entries), omp (`apiKey` and optional `baseUrl` overrides in `models.yml`), and DSH (`apiKeyEnv` / optional `baseURL` under `llm-pi-ai` in `cordis.patch.yml` plus `~/.dsh/.env`), with per-agent enable checkboxes in Agents view and automatic skip notices for ZCode and Grok.
+
 ## [0.3.2] - 2026-11-22
 
 ### Fixed
