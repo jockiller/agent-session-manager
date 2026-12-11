@@ -408,7 +408,7 @@
 
 <div class="w-96 md:w-[420px] shrink-0 flex flex-col h-full bg-slate-50/70 dark:bg-slate-950/60 border-r border-slate-200 dark:border-slate-800 overflow-hidden">
   <!-- Top Toolbar: Quick Views + Platform Selector + Refresh + Search -->
-  <div class="p-3 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md space-y-2 shrink-0 shadow-2xs">
+  <div class="relative z-20 p-3 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md space-y-2 shrink-0 shadow-2xs">
     <!-- Row 0: Quick View Capsules + Platform Picker + Refresh -->
     <div class="flex items-center justify-between gap-1.5 min-w-0">
       <div class="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
