@@ -10,6 +10,12 @@ Changelog entries start with 0.1.7. Earlier releases are documented in
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-11
+
+### Fixed
+
+- **Session list platform dropdown occlusion**: added `relative z-20` to the `backdrop-blur-md` toolbar container in `SessionList.svelte` so the platform filter dropdown renders above subsequent session list cards instead of being trapped in a layer-0 stacking context.
+
 ## [0.3.3] - 2026-12-11
 
 ### Added
